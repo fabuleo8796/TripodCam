@@ -32,7 +32,15 @@ internal static class Overlay
     };
 
     static bool built;
-    static GameObject placing, rec, toast, preview;
+    static GameObject placing, rec, toast, preview, canvasRoot;
+
+    /// The mod is being switched off: the tripod's on-screen chips, toast and live view go.
+    internal static void Shutdown()
+    {
+        if (canvasRoot != null) UnityEngine.Object.Destroy(canvasRoot);
+        canvasRoot = placing = rec = toast = preview = null;
+        canvas = null;
+    }
     static RectTransform frame, barA, barB, modeBar, modeHintChip, flyChip, recChip, toastChip, plantChip, escChip, keysChip;
     static readonly Image[] modeChips = new Image[4];
     static readonly TextMeshProUGUI[] modeTexts = new TextMeshProUGUI[4];
@@ -57,7 +65,7 @@ internal static class Overlay
             small = MakeRounded(40, 12);
             circle = MakeRounded(64, 32);
 
-            var canvasGo = new GameObject("TripodCam UI");
+            var canvasGo = canvasRoot = new GameObject("TripodCam UI");
             Object.DontDestroyOnLoad(canvasGo);
             canvas = canvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;

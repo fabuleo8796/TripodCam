@@ -93,6 +93,16 @@ internal static class CameraModel
     }
 
     /// Once a frame: the REC light blinks (shared material), and the ghost follows a changed opacity.
+    /// The mod is being switched off: every camera model and their materials go.
+    internal static void Shutdown()
+    {
+        foreach (var rig in rigs.ToArray()) rig.Destroy();
+        rigs.Clear();
+        foreach (var set in new[] { mats, ghostMats })
+            if (set != null) foreach (var m in set) if (m != null) Object.Destroy(m);
+        mats = ghostMats = null;
+    }
+
     internal static void Tick()
     {
         if (mats == null || rigs.Count == 0) return;

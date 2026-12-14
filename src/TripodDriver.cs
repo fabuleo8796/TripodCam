@@ -136,6 +136,12 @@ public partial class TripodDriver : MonoBehaviour
                 if (player != null && Pose(player.transform.position, out var pos, out var rot, out var camFov))
                     recorder.Frame(pos, rot, camFov);
             }
+            else if (planted && recorder.WantsPreviewFrame()) // FlippyOS's Camera app is looking through the tripod
+            {
+                var player = EHS.PlayerRef.LocalPlayer;
+                if (player != null && Pose(player.transform.position, out var pos, out var rot, out var camFov))
+                    recorder.PreviewFrame(pos, rot, camFov);
+            }
             UpdateModel();
             CameraModel.Tick();
             SyncLink.Tick(Time.deltaTime);
@@ -227,7 +233,7 @@ public partial class TripodDriver : MonoBehaviour
     // ----- placing -----
 
     [HideFromIl2Cpp]
-    void StartPlacing()
+    internal void StartPlacing()
     {
         var manager = FindManager();
         gameCam = manager != null ? manager.cam : null;
@@ -367,6 +373,17 @@ public partial class TripodDriver : MonoBehaviour
             Overlay.Toast(recorder.Active ? "Keyframe path updated" : $"Keyframe path ready · {record} records it from the start");
         else
             Overlay.Toast(recorder.Active ? "Tripod moved" : $"Tripod planted · {record} to record · {Panel.KeyName(Plugin.MenuKey.Value)} for the panel");
+    }
+
+    /// The mod is being switched off: save a recording, give the game its camera back, take the tripod down.
+    [HideFromIl2Cpp]
+    internal void Shutdown()
+    {
+        if (placing) EndPlacing();
+        recorder.Shutdown();
+        model?.Destroy();
+        model = null;
+        planted = false;
     }
 
     [HideFromIl2Cpp]

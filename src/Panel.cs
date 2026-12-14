@@ -39,7 +39,7 @@ internal static class Panel
     };
     static Key[] allKeys;
 
-    static GameObject root;
+    static GameObject root, events;
     static RectTransform panel;
     static TextMeshProUGUI menuKeyText, recordText, recordKeyText, moveText, moveKeyText, smoothValue, fovValue, videoInfo, statsText;
     static TextMeshProUGUI keysValue, keysHint, placingHelp;
@@ -253,6 +253,15 @@ internal static class Panel
         GameControls.Pause();
         oldLock = Cursor.lockState; oldVisible = Cursor.visible;
         Cursor.lockState = CursorLockMode.None; Cursor.visible = true;
+    }
+
+    /// The mod is being switched off: close (cursor and controls come back) and remove the panel.
+    public static void Shutdown()
+    {
+        Close();
+        if (root != null) UnityEngine.Object.Destroy(root);
+        if (events != null) UnityEngine.Object.Destroy(events);
+        root = events = null;
     }
 
     public static void Close()
@@ -699,7 +708,7 @@ internal static class Panel
     static void EnsureEventSystem()
     {
         if (EventSystem.current != null) return;
-        var go = new GameObject("TripodCam Events");
+        var go = events = new GameObject("TripodCam Events");
         Object.DontDestroyOnLoad(go);
         go.AddComponent<EventSystem>();
         go.AddComponent<InputSystemUIInputModule>().AssignDefaultActions();

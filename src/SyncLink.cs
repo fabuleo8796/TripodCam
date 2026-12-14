@@ -60,6 +60,19 @@ internal static class SyncLink
         Plugin.Logger.LogInfo($"showing player {ownerId}'s tripod camera ({pose.Mode}, {pose.Path.Count} keyframes)");
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void Unlink() => FIHSync.Share.Unregister("tripodcam");
+
+    /// The mod is being switched off: other players' camera models go, and we stop sharing.
+    internal static void Stop()
+    {
+        foreach (var r in remote.Values) r.Rig?.Destroy();
+        remote.Clear();
+        if (!linked) return;
+        linked = false;
+        try { Unlink(); } catch (Exception) { /* an older FIH Sync without Unregister */ }
+    }
+
     static void Gone(int ownerId)
     {
         if (!remote.TryGetValue(ownerId, out var r)) return;

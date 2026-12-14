@@ -16,7 +16,7 @@ namespace TripodCam;
 /// game's sound) to an MP4 while you keep playing, M for the panel. A little camera on a tripod stands where it films
 /// (see-through until you record, never in the video).
 /// Nothing is sent to other players, unless FIH Sync is installed: then modded players see your camera model too.
-[BepInPlugin(Guid, "Tripod Cam", "0.5.1")]
+[BepInPlugin(Guid, "Tripod Cam", "0.6.0")]
 [BepInDependency("com.fabuleo8796.fihsync", BepInDependency.DependencyFlags.SoftDependency)]
 public class Plugin : BasePlugin
 {
@@ -63,11 +63,33 @@ public class Plugin : BasePlugin
         PathEndMode = Config.Bind("Keyframes", "AtEnd", PathEnd.Hold, "After the last keyframe while recording: Hold (the camera stays there), Loop (the path starts over) or Stop (recording stops).");
 
         ClassInjector.RegisterTypeInIl2Cpp<TripodDriver>();
-        var host = new GameObject("TripodCam");
+        host = new GameObject("TripodCam");
         Object.DontDestroyOnLoad(host);
         host.hideFlags = HideFlags.HideAndDontSave;
         host.AddComponent<TripodDriver>();
         Log.LogInfo($"Tripod Cam loaded: {TripodKey.Value} places the tripod, {RecordKey.Value} records, {MenuKey.Value} opens the panel, {KeyframeKey.Value} adds keyframes. Videos go to {VideoFolder}");
+    }
+
+    static GameObject host;
+
+    /// FIH Mods Menu can switch the mod off without restarting: a recording is saved, the game camera comes back,
+    /// the tripod and its camera models go.
+    public override bool Unload()
+    {
+        void Try(System.Action a, string what) { try { a(); } catch (System.Exception e) { Log.LogWarning($"switch off ({what}): {e.Message}"); } }
+        Try(() => TripodDriver.Instance?.Shutdown(), "tripod");
+        Try(Recorder.Unhook, "camera hooks");
+        Try(Recorder.UnloadShaders, "shaders");
+        Try(SyncLink.Stop, "FIH Sync");
+        Try(CameraModel.Shutdown, "camera models");
+        Try(Panel.Shutdown, "panel");
+        GameControls.ReleaseNow();
+        Try(Overlay.Shutdown, "overlay");
+        if (host != null) { host.SetActive(false); Object.Destroy(host); }
+        host = null;
+        TripodDriver.Instance = null;
+        Log.LogInfo("Tripod Cam switched off");
+        return true;
     }
 
     /// Bits per second for a video: the quality's rate at 1080p30, scaled by size and (less than linearly) fps.

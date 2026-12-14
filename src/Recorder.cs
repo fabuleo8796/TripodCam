@@ -86,6 +86,93 @@ internal sealed class Recorder
     public bool Busy => state == State.Finishing;
     public double Seconds => state == State.Recording ? Time.unscaledTimeAsDouble - start : 0;
     public RenderTexture Picture => rt;
+    public string LastVideo { get; private set; }
+
+    // ----- live view and stills (FlippyOS's Camera app, through Api) -----
+    // While something asks for the live view, the tripod camera renders every frame (without recording); stills are
+    // read back from the same picture, so they look exactly like the videos (no camera model, no names, solid Flippy).
+    float previewUntil;
+    bool previewSetUp, previewRendered;
+    string stillPath; int stillMax; bool stillIsPhoto, thumbPending;
+    readonly List<(AsyncGPUReadbackRequest Request, string Path, int Max, bool Photo, int W, int H)> stills = new();
+
+    /// The tripod's live picture (rendered every frame while this keeps being called), or the video's while recording.
+    public RenderTexture LiveView(EHS.CameraManager manager)
+    {
+        previewUntil = Time.unscaledTime + 0.5f;
+        if (Active) return rt;
+        if (!previewSetUp)
+        {
+            width = Math.Max(16, Plugin.Width.Value / 2 * 2);
+            height = Math.Max(16, Plugin.Height.Value / 2 * 2);
+            SetUpCamera(manager.cam);
+            xray = manager.xrayPlayerShader;
+            xrayTarget = xray != null ? xray.localPlayerMaterialHandler : null;
+            var lines = manager.speedLinesController;
+            speedLines = lines != null ? lines.rend : null;
+            Hook();
+            previewSetUp = true;
+        }
+        current = this;
+        return rt;
+    }
+
+    public bool WantsPreviewFrame() => previewSetUp && !Active && Time.unscaledTime < previewUntil;
+
+    public void PreviewFrame(Vector3 pos, Quaternion rot, float fov)
+    {
+        cam.transform.SetPositionAndRotation(pos, rot);
+        cam.fieldOfView = fov;
+        cam.enabled = true;
+        previewRendered = true;
+    }
+
+    /// A photo of the next frame the tripod renders (live view or recording), saved as a full-size PNG.
+    public bool TakePhoto()
+    {
+        if (!(previewSetUp || Recording)) return false;
+        stillPath = Path.Combine(Stills.PhotoFolder, $"FIH {DateTime.Now:yyyy-MM-dd HH-mm-ss-fff}.png");
+        stillMax = 0;
+        stillIsPhoto = true;
+        return true;
+    }
+
+    void RequestStill()
+    {
+        if (stillPath == null || rt == null) return;
+        stills.Add((AsyncGPUReadback.Request(rt, 0, TextureFormat.BGRA32, null), stillPath, stillMax, stillIsPhoto, rt.width, rt.height));
+        stillPath = null;
+    }
+
+    /// Every frame, idle or not: the live view's camera, stills coming back from the GPU.
+    void UpdateStills()
+    {
+        if (previewRendered)
+        {
+            previewRendered = false;
+            if (!Active && cam != null) cam.enabled = false;
+            RequestStill();
+        }
+        if (previewSetUp && !Active && Time.unscaledTime >= previewUntil)
+        {
+            previewSetUp = false;
+            if (cam != null) cam.enabled = false;
+            if (current == this) current = null;
+        }
+        for (int i = stills.Count - 1; i >= 0; i--)
+        {
+            var s = stills[i];
+            if (!s.Request.done) continue;
+            stills.RemoveAt(i);
+            if (s.Request.hasError) { Plugin.Logger.LogWarning("A still picture couldn't be read back"); continue; }
+            IntPtr data = s.Request.GetDataRaw(0);
+            if (data == IntPtr.Zero) continue;
+            var bytes = new byte[s.W * s.H * 4];
+            Marshal.Copy(data, bytes, 0, bytes.Length);
+            Stills.Save(bytes, s.W, s.H, s.Path, s.Max, s.Photo);
+        }
+        Stills.Tick();
+    }
 
     public void Start(EHS.CameraManager manager)
     {
@@ -256,6 +343,7 @@ internal sealed class Recorder
     /// Every frame (Update): convert and read back last frame's render, collect finished readbacks, timers, stats.
     public void Update()
     {
+        UpdateStills();
         if (state == State.Idle) return;
         long t0 = Stopwatch.GetTimestamp();
         if (state == State.Starting)
@@ -270,6 +358,7 @@ internal sealed class Recorder
                     audio.Origin = AudioCapture.Now() - (long)((Time.realtimeSinceStartupAsDouble - start) * 10_000_000)
                                    - Plugin.SoundOffsetMs.Value * 10_000L;
                 Overlay.ShowRec(true, $"{height}p · {fps} fps");
+                thumbPending = true; // the video's first frame becomes its thumbnail (FlippyOS's Photos app)
                 string key = Panel.KeyName(Plugin.RecordKey.Value);
                 Overlay.Toast(soundProblem != null ? $"Recording without sound (see the log) · {key} to stop" : $"Recording · {key} to stop");
                 Plugin.Logger.LogInfo($"Recording to {path} ({width}x{height} {fps} fps, {Plugin.Bitrate(width, height, fps) / 1_000_000} Mbps, " +
@@ -283,6 +372,12 @@ internal sealed class Recorder
         {
             rendered = false;
             cam.enabled = false;
+            if (thumbPending && state == State.Recording && path != null)
+            {
+                thumbPending = false;
+                if (stillPath == null) { stillPath = Stills.ThumbFor(path); stillMax = 480; stillIsPhoto = false; }
+            }
+            RequestStill();
             if (nv12)
             {
                 var active = RenderTexture.active;
@@ -345,6 +440,40 @@ internal sealed class Recorder
         statsAt = now;
     }
 
+    /// The mod is being switched off: finish the video now (up to 5 s) and free the tripod's camera and pictures.
+    internal void Shutdown()
+    {
+        if (Active) { Stop("the mod was switched off"); thread?.Join(5000); }
+        if (host != null) Object.Destroy(host);
+        host = null; cam = null;
+        if (rt != null) { rt.Release(); Object.Destroy(rt); }
+        if (nv12Target != null) { nv12Target.Release(); Object.Destroy(nv12Target); }
+        rt = nv12Target = null;
+        if (current == this) current = null;
+    }
+
+    static Il2CppSystem.Action<ScriptableRenderContext, Camera> onBegin, onEnd;
+
+    /// The mod is being switched off: stop watching renders (the same delegates Hook added).
+    internal static void Unhook()
+    {
+        if (onBegin != null) RenderPipelineManager.remove_beginCameraRendering(onBegin);
+        if (onEnd != null) RenderPipelineManager.remove_endCameraRendering(onEnd);
+        onBegin = onEnd = null;
+        hooked = false;
+        if (hiddenLines != null) hiddenLines.enabled = true;
+        hiddenLines = null;
+    }
+
+    /// The mod is being switched off: free the shader bundle, or loading it again would fail ("already loaded").
+    internal static void UnloadShaders()
+    {
+        if (shaderBundle != null) shaderBundle.Unload(true);
+        shaderBundle = null;
+        if (nv12Material != null) Object.Destroy(nv12Material);
+        nv12Material = null;
+    }
+
     public void Stop(string reason)
     {
         if (!Active) return;
@@ -371,6 +500,7 @@ internal sealed class Recorder
             return;
         }
         if (error != null) { Fail(); return; }
+        LastVideo = path;
         string note = dropped > 0 ? $" · skipped {dropped} frame{(dropped == 1 ? "" : "s")}" : "";
         Overlay.Toast($"Saved {name}{note}" + (stopReason != null ? $" ({stopReason})" : ""));
         double ms = 1000.0 / Stopwatch.Frequency;
@@ -462,8 +592,10 @@ internal sealed class Recorder
         hooked = true;
         try
         {
-            RenderPipelineManager.add_beginCameraRendering((Il2CppSystem.Action<ScriptableRenderContext, Camera>)new Action<ScriptableRenderContext, Camera>(BeginCamera));
-            RenderPipelineManager.add_endCameraRendering((Il2CppSystem.Action<ScriptableRenderContext, Camera>)new Action<ScriptableRenderContext, Camera>(EndCamera));
+            onBegin = (Il2CppSystem.Action<ScriptableRenderContext, Camera>)new Action<ScriptableRenderContext, Camera>(BeginCamera);
+            onEnd = (Il2CppSystem.Action<ScriptableRenderContext, Camera>)new Action<ScriptableRenderContext, Camera>(EndCamera);
+            RenderPipelineManager.add_beginCameraRendering(onBegin);
+            RenderPipelineManager.add_endCameraRendering(onEnd);
         }
         catch (Exception e)
         {
